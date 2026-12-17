@@ -1,3 +1,4 @@
+#include <openssl/evp.h>
 #include <openssl/ecdsa.h>
 #include <openssl/rand.h>
 #include "crypt.h"
@@ -5,6 +6,7 @@
 __winfnc BOOL CryptAcquireContextA(struct crypt_provider **prov, const char *cont_name, const char *prov_name, DWORD prov_type, DWORD flags) {
     switch(prov_type) {
         case PROV_RSA_AES: *prov = &crypt_prov_rsa_aes; return TRUE;
+        case PROV_RSA_FULL: *prov = &crypt_prov_rsa_aes; return TRUE; //hashing (CryptCreateHash) is provider independent here
         default: {
             log_warn("CryptAcquireContextA | Couldn't find provider for container '%s' provider '%s' provider type 0x%x flags 0x%x", cont_name, prov_name, prov_type, flags);
             return FALSE;
@@ -12,6 +14,14 @@ __winfnc BOOL CryptAcquireContextA(struct crypt_provider **prov, const char *con
     }
 }
 WINAPI(CryptAcquireContextA)
+
+__winfnc BOOL CryptAcquireContextW(struct crypt_provider **prov, const char16_t *cont_name, const char16_t *prov_name, DWORD prov_type, DWORD flags) {
+    char cont[128] = {0}, pname[128] = {0};
+    for(int i = 0; cont_name && cont_name[i] && i < 127; i++) cont[i] = cont_name[i] < 0x80 ? (char) cont_name[i] : '?';
+    for(int i = 0; prov_name && prov_name[i] && i < 127; i++) pname[i] = prov_name[i] < 0x80 ? (char) prov_name[i] : '?';
+    return CryptAcquireContextA(prov, cont_name ? cont : NULL, prov_name ? pname : NULL, prov_type, flags);
+}
+WINAPI(CryptAcquireContextW)
 
 __winfnc BOOL CryptReleaseContext(struct crypt_provider *prov, DWORD flags) {
     return TRUE;
@@ -33,6 +43,12 @@ __winfnc BOOL CryptImportKey(struct crypt_provider *prov, const BLOBHEADER *data
     if(!key) { winerr_set_errno(); return FALSE; }
     key->prov = prov;
     key->key_data = NULL;
+    key->alg = data->aiKeyAlg;
+    key->mode = 1; //CRYPT_MODE_CBC
+    key->padding = 1; //PKCS5_PADDING
+    memset(key->iv, 0, sizeof(key->iv));
+    memset(key->cur_iv, 0, sizeof(key->cur_iv));
+    key->in_progress = FALSE;
 
     if(data->bType == type_PLAINTEXTKEYBLOB) {
         //Copy plaintext data
@@ -72,6 +88,118 @@ __winfnc BOOL CryptDestroyKey(struct crypt_key *key) {
     return TRUE;
 }
 WINAPI(CryptDestroyKey)
+
+/* Legacy CryptoAPI AES (used by the 110 driver's palCryptoAesCbc to unwrap pairing data).
+ * Semantics follow the Microsoft providers: CBC by default, PKCS#5 padding added/removed on the
+ * Final call, and the IV chained across non-final calls (reset to the key IV after Final). */
+#define KP_IV 1
+#define KP_PADDING 3
+#define KP_MODE 4
+#define CRYPT_MODE_CBC 1
+#define CRYPT_MODE_ECB 2
+#define NTE_BAD_DATA 0x80090005
+#ifndef ERROR_MORE_DATA
+#define ERROR_MORE_DATA 234
+#endif
+#ifndef ERROR_OUTOFMEMORY
+#define ERROR_OUTOFMEMORY 14
+#endif
+#define NTE_BAD_LEN 0x80090004
+#define NTE_BAD_KEY 0x80090003
+#define NTE_BAD_TYPE 0x8009000A
+
+__winfnc BOOL CryptSetKeyParam(struct crypt_key *key, DWORD param, const BYTE *data, DWORD flags) {
+    switch(param) {
+        case KP_IV: memcpy(key->iv, data, 16); memcpy(key->cur_iv, data, 16); key->in_progress = FALSE; return TRUE;
+        case KP_MODE: key->mode = *(const DWORD*) data; return TRUE;
+        case KP_PADDING: key->padding = *(const DWORD*) data; return TRUE;
+        default:
+            log_warn("CryptSetKeyParam: unsupported param %u", param);
+            winerr_set_code(NTE_BAD_TYPE);
+            return FALSE;
+    }
+}
+WINAPI(CryptSetKeyParam)
+
+static const EVP_CIPHER *crypt_aes_cipher(struct crypt_key *key) {
+    if(!key->plain_data) return NULL;
+    bool ecb = key->mode == CRYPT_MODE_ECB;
+    switch(key->plain_size) {
+        case 16: return ecb ? EVP_aes_128_ecb() : EVP_aes_128_cbc();
+        case 24: return ecb ? EVP_aes_192_ecb() : EVP_aes_192_cbc();
+        case 32: return ecb ? EVP_aes_256_ecb() : EVP_aes_256_cbc();
+        default: return NULL;
+    }
+}
+
+//Run AES over whole blocks (no padding); updates the chained IV
+static BOOL crypt_aes_blocks(struct crypt_key *key, bool enc, BYTE *data, size_t len) {
+    const EVP_CIPHER *cipher = crypt_aes_cipher(key);
+    if(!cipher) { log_warn("Crypt%scrypt: unsupported key (alg 0x%x, %zu bytes)", enc ? "En" : "De", key->alg, key->plain_size); winerr_set_code(NTE_BAD_KEY); return FALSE; }
+    if(len == 0) return TRUE;
+    if(len % 16) { winerr_set_code(NTE_BAD_LEN); return FALSE; }
+
+    BYTE next_iv[16];
+    if(!enc) memcpy(next_iv, data + len - 16, 16);
+
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    if(!ctx) { winerr_set_code(ERROR_OUTOFMEMORY); return FALSE; }
+    int out_len = 0, fin_len = 0;
+    bool ok = EVP_CipherInit_ex(ctx, cipher, NULL, key->plain_data, key->mode == CRYPT_MODE_ECB ? NULL : key->cur_iv, enc ? 1 : 0)
+        && EVP_CIPHER_CTX_set_padding(ctx, 0)
+        && EVP_CipherUpdate(ctx, data, &out_len, data, (int) len)
+        && EVP_CipherFinal_ex(ctx, data + out_len, &fin_len);
+    EVP_CIPHER_CTX_free(ctx);
+    if(!ok) { winerr_set_code(NTE_BAD_DATA); return FALSE; }
+
+    if(enc) memcpy(key->cur_iv, data + len - 16, 16);
+    else memcpy(key->cur_iv, next_iv, 16);
+    return TRUE;
+}
+
+__winfnc BOOL CryptDecrypt(struct crypt_key *key, HANDLE hash, BOOL final, DWORD flags, BYTE *data, DWORD *data_len) {
+    if(hash) log_warn("CryptDecrypt called with a hash object - ignoring it");
+    if(!key->in_progress) memcpy(key->cur_iv, key->iv, 16);
+    key->in_progress = TRUE;
+
+    size_t len = *data_len;
+    if(!crypt_aes_blocks(key, false, data, len)) { key->in_progress = FALSE; return FALSE; }
+
+    if(final) {
+        key->in_progress = FALSE;
+        if(len < 16) { winerr_set_code(NTE_BAD_DATA); return FALSE; }
+        BYTE pad = data[len-1];
+        if(pad == 0 || pad > 16) { winerr_set_code(NTE_BAD_DATA); return FALSE; }
+        for(size_t i = 0; i < pad; i++) if(data[len-1-i] != pad) { winerr_set_code(NTE_BAD_DATA); return FALSE; }
+        len -= pad;
+    }
+    log_debug("CryptDecrypt(alg 0x%x, %zu-bit, final=%d) %u -> %zu bytes", key->alg, key->plain_size * 8, final, *data_len, len);
+    *data_len = (DWORD) len;
+    return TRUE;
+}
+WINAPI(CryptDecrypt)
+
+__winfnc BOOL CryptEncrypt(struct crypt_key *key, HANDLE hash, BOOL final, DWORD flags, BYTE *data, DWORD *data_len, DWORD buf_len) {
+    if(hash) log_warn("CryptEncrypt called with a hash object - ignoring it");
+    size_t len = *data_len, out_len = final ? (len / 16 + 1) * 16 : len;
+
+    //Size query / buffer check
+    if(!data) { *data_len = (DWORD) out_len; return TRUE; }
+    if(out_len > buf_len) { *data_len = (DWORD) out_len; winerr_set_code(ERROR_MORE_DATA); return FALSE; }
+
+    if(!key->in_progress) memcpy(key->cur_iv, key->iv, 16);
+    key->in_progress = TRUE;
+    if(final) {
+        BYTE pad = (BYTE) (out_len - len);
+        memset(data + len, pad, pad);
+    }
+    if(!crypt_aes_blocks(key, true, data, out_len)) { key->in_progress = FALSE; return FALSE; }
+    if(final) key->in_progress = FALSE;
+    log_debug("CryptEncrypt(alg 0x%x, %zu-bit, final=%d) %zu -> %zu bytes", key->alg, key->plain_size * 8, final, len, out_len);
+    *data_len = (DWORD) out_len;
+    return TRUE;
+}
+WINAPI(CryptEncrypt)
 
 __winfnc BOOL CryptCreateHash(struct crypt_provider *prov, ALG_ID alg_id, struct crypt_key *key, DWORD flags, struct crypt_hash **out) {
     //Get the algorithm

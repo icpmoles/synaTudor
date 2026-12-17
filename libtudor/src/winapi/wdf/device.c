@@ -338,6 +338,27 @@ WDFFUNC(WdfDeviceAssignSxWakeSettings, 17)
 __winfnc ULONG WdfDeviceGetSystemPowerAction(WDF_DRIVER_GLOBALS *globals, WDFOBJECT device_obj) { return 0; /* PowerActionNone */ }
 WDFFUNC(WdfDeviceGetSystemPowerAction, 41)
 
+//WDF_DEVICE_STATE: ULONG Size + 6 WDF_TRI_STATE (False=0, True=1, UseDefault=2)
+//Only meaningful to the Windows PnP manager; log it, since "Failed" = True means the driver gave up on the device.
+__winfnc void WdfDeviceGetDeviceState(WDF_DRIVER_GLOBALS *globals, WDFOBJECT device_obj, ULONG *state) {
+    if(!state) return;
+    ULONG size = state[0];
+    for(ULONG i = 1; i < 7 && i * sizeof(ULONG) < size; i++) state[i] = 2; //WdfUseDefault
+}
+WDFFUNC(WdfDeviceGetDeviceState, 12)
+
+__winfnc void WdfDeviceSetDeviceState(WDF_DRIVER_GLOBALS *globals, WDFOBJECT device_obj, const ULONG *state) {
+    if(!state) return;
+    log_info("WdfDeviceSetDeviceState: Disabled=%u DontDisplayInUI=%u Failed=%u NotDisableable=%u Removed=%u ResourcesChanged=%u",
+        state[1], state[2], state[3], state[4], state[5], state[6]);
+    if(state[3] == 1) log_warn("Driver marked the device as FAILED");
+}
+WDFFUNC(WdfDeviceSetDeviceState, 13)
+
+//Used by the 110 (FS7605) driver. PnP capabilities only matter to the Windows PnP manager, so this is a no-op.
+__winfnc void WdfDeviceSetPnpCapabilities(WDF_DRIVER_GLOBALS *globals, WDFOBJECT device_obj, void *pnp_caps) {}
+WDFFUNC(WdfDeviceSetPnpCapabilities, 33)
+
 __winfnc void WdfDeviceStopIdleNoTrack(WDF_DRIVER_GLOBALS *globals, WDFOBJECT device_obj) {}
 WDFFUNC(WdfDeviceStopIdleNoTrack, 88)
 

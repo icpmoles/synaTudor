@@ -128,6 +128,10 @@ int main() {
     }
     int sock = STDIN_FILENO;
 
+    //Load the SMBIOS table while we still have file access (the 110 driver derives its pairing
+    //key from it, and the sandbox blocks all file access)
+    bool have_smbios = tudor_load_smbios();
+
     //Activate sandbox
     activate_sandbox();
     log_info("Activated sandbox");
@@ -138,6 +142,7 @@ int main() {
     recv_init_msg(sock, &usb_dev_fd, &usb_bus, &usb_addr);
     setup_usb_sbox(usb_dev_fd, usb_bus, usb_addr);
     log_info("Received init message - USB device %hhd-%hhd", usb_bus, usb_addr);
+    if(!have_smbios) log_warn("Couldn't read the real SMBIOS table - newer drivers won't be able to use their pairing data");
 
     //Initialize libcrypto
     ERR_load_crypto_strings();
@@ -191,6 +196,17 @@ int main() {
         return EXIT_FAILURE;
     }
     log_info("Opened tudor device");
+
+    //Newer drivers (110) keep their pairing data on the sensor and never ask for it, so derive
+    //a stable sensor name from the USB IDs instead
+    if(!has_sensor_name) {
+        struct libusb_device_descriptor desc;
+        if(libusb_get_device_descriptor(libusb_get_device(usb_dev), &desc) == 0) {
+            snprintf(probe_sensor_name, sizeof(probe_sensor_name), "synaptics-tudor-%04x-%04x", desc.idVendor, desc.idProduct);
+            has_sensor_name = true;
+            log_info("Driver didn't request pairing data - using sensor name '%s'", probe_sensor_name);
+        }
+    }
 
     //Check that we have determined the sensor name
     if(!has_sensor_name) {

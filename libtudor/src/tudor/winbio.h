@@ -290,6 +290,8 @@ typedef struct {
 #define WINBIO_ID_TYPE_WILDCARD 1
 #define WINBIO_ID_TYPE_GUID 2
 #define WINBIO_ID_TYPE_SID 3
+#define WINBIO_ID_TYPE_SECURE_ID 4
+#define WINBIO_IDENTITY_WILDCARD 0x25066282 //value of WINBIO_IDENTITY.Wildcard for wildcard identities
 
 typedef struct _WINBIO_IDENTITY {
     ULONG Type;

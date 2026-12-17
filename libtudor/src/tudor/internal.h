@@ -61,6 +61,21 @@ extern WINBIO_SENSOR_INTERFACE *tudor_sensor_adapter;
 extern WINBIO_ENGINE_INTERFACE *tudor_engine_adapter;
 extern WINBIO_STORAGE_INTERFACE *tudor_storage_adapter;
 
+//The adapter DLL's own storage adapter (110+ drivers keep the identity <-> template link on the
+//sensor, written by Synaptics' storage adapter). NULL when synaTudor's host storage is used.
+extern WINBIO_STORAGE_INTERFACE *tudor_native_storage_adapter;
+void tudor_storage_use_native(WINBIO_STORAGE_INTERFACE *native);
+
+//The pipeline is embedded in this struct so the device can be found without using StorageContext
+//(which belongs to the native storage adapter when it is in use)
+struct tudor_pipeline {
+    WINBIO_PIPELINE pipeline;
+    struct tudor_device *device;
+};
+static inline struct tudor_device *tudor_pipeline_device(WINBIO_PIPELINE *pipeline) {
+    return ((struct tudor_pipeline*) pipeline)->device;
+}
+
 bool tudor_reg_handler(void *ctx, void *ctx_obj, const char *key_name, const char *val_name, bool is_write, void *buf, size_t *buf_size, enum winreg_val_type *val_type);
 
 #endif

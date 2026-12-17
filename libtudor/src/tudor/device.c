@@ -96,21 +96,30 @@ bool tudor_open(struct tudor_device *device, libusb_device_handle *usb_dev, stru
     winmodule_set_cur(&tudor_adapter_dll->module);
 
     log_debug("Initializing WINBIO pipeline...");
-    device->pipeline = (WINBIO_PIPELINE*) malloc(sizeof(WINBIO_PIPELINE));
-    if(!device->pipeline) { perror("Error allocating WINBIO pipeline"); abort(); }
-    *device->pipeline = (WINBIO_PIPELINE) {0};
+    struct tudor_pipeline *tpipe = (struct tudor_pipeline*) malloc(sizeof(struct tudor_pipeline));
+    if(!tpipe) { perror("Error allocating WINBIO pipeline"); abort(); }
+    *tpipe = (struct tudor_pipeline) { .device = device };
+    device->pipeline = &tpipe->pipeline;
     device->pipeline->EngineInterface = tudor_engine_adapter;
     device->pipeline->SensorInterface = tudor_sensor_adapter;
     device->pipeline->StorageInterface = tudor_storage_adapter;
     device->pipeline->SensorHandle = device->winbio_file = winio_create_file(device, true, NULL, NULL, (winio_devctrl_fnc*) tudor_devctrl, (winio_cancel_fnc*) tudor_cancel, (winio_cleanup_fnc*) tudor_cleanup, NULL);
     device->pipeline->EngineHandle = INVALID_HANDLE_VALUE;
     device->pipeline->StorageHandle = INVALID_HANDLE_VALUE;
-    device->pipeline->StorageContext = device;
+    device->pipeline->StorageContext = tudor_native_storage_adapter ? NULL : device; //the native adapter sets its own context in Attach
 
     log_debug("Attaching interfaces to pipeline...");
     WINBIO_CALL_PIPELINE(tudor_sensor_adapter->Attach, device->pipeline);
     WINBIO_CALL_PIPELINE(tudor_engine_adapter->Attach, device->pipeline);
     WINBIO_CALL_PIPELINE(tudor_storage_adapter->Attach, device->pipeline);
+
+    if(tudor_native_storage_adapter) {
+        //Open the database like the WinBio service does (values from the driver INF, configuration 0)
+        GUID db_id = DEFINE_GUID(5B783138, D12A, 4BA5, AD3D, 465EACA1D030);
+        static const char16_t empty_str[] = u"";
+        log_debug("Opening native storage database...");
+        WINBIO_CALL_PIPELINE(tudor_storage_adapter->OpenDatabase, device->pipeline, &db_id, empty_str, empty_str);
+    }
 
     log_debug("Initializing pipeline interfaces...");
     WINBIO_CALL_PIPELINE(tudor_sensor_adapter->PipelineInit, device->pipeline);
@@ -126,6 +135,29 @@ bool tudor_open(struct tudor_device *device, libusb_device_handle *usb_dev, stru
     WINBIO_CALL_PIPELINE(tudor_sensor_adapter->Activate, device->pipeline);
     WINBIO_CALL_PIPELINE(tudor_engine_adapter->Activate, device->pipeline);
     WINBIO_CALL_PIPELINE(tudor_storage_adapter->Activate, device->pipeline);
+
+    //List what the native storage adapter has on the sensor (read only)
+    if(tudor_native_storage_adapter) {
+        WINBIO_IDENTITY wild = { .Type = WINBIO_ID_TYPE_WILDCARD, .Wildcard = WINBIO_IDENTITY_WILDCARD };
+        HRESULT qres = tudor_storage_adapter->QueryBySubject(device->pipeline, &wild, WINBIO_SUBTYPE_ANY);
+        SIZE_T cnt = 0;
+        if(qres == ERROR_SUCCESS) qres = tudor_storage_adapter->GetRecordCount(device->pipeline, &cnt);
+        log_info("Native storage: %zu record(s) on the sensor [query 0x%x]", (size_t) cnt, qres);
+        if(qres == ERROR_SUCCESS && cnt > 0 && tudor_storage_adapter->FirstRecord(device->pipeline) == ERROR_SUCCESS) {
+            do {
+                WINBIO_STORAGE_RECORD srec = {0};
+                if(tudor_storage_adapter->GetCurrentRecord(device->pipeline, &srec) != ERROR_SUCCESS) break;
+                if(srec.Identity) {
+                    char hex[2*48+1];
+                    for(int i = 0; i < 48; i++) sprintf(hex + 2*i, "%02x", ((const uint8_t*) srec.Identity)[i]);
+                    log_verbose("  record identity raw: %s", hex);
+                }
+                log_verbose("  record: identity type %d guid=%08x... subfactor 0x%x, template %zu B, payload %zu B",
+                    srec.Identity ? srec.Identity->Type : -1, srec.Identity ? srec.Identity->TemplateGuid.PartA : 0, srec.SubFactor,
+                    (size_t) srec.TemplateBlobSize, (size_t) srec.PayloadBlobSize);
+            } while(tudor_storage_adapter->NextRecord(device->pipeline) == ERROR_SUCCESS);
+        }
+    }
 
     //Check the sensor status
     log_debug("Checking sensor status...");
@@ -156,11 +188,16 @@ bool tudor_close(struct tudor_device *device) {
     WINBIO_CALL_PIPELINE(tudor_engine_adapter->PipelineCleanup, device->pipeline);
     WINBIO_CALL_PIPELINE(tudor_storage_adapter->PipelineCleanup, device->pipeline);
 
+    if(tudor_native_storage_adapter) {
+        log_debug("Closing native storage database...");
+        WINBIO_CALL_PIPELINE(tudor_storage_adapter->CloseDatabase, device->pipeline);
+    }
+
     log_debug("Detaching interfaces from pipeline...");
     WINBIO_CALL_PIPELINE(tudor_sensor_adapter->Detach, device->pipeline);
     WINBIO_CALL_PIPELINE(tudor_engine_adapter->Detach, device->pipeline);
     WINBIO_CALL_PIPELINE(tudor_storage_adapter->Detach, device->pipeline);
-    free(device->pipeline);
+    free((struct tudor_pipeline*) device->pipeline);
 
     winhandle_destroy(device->winbio_file);
 

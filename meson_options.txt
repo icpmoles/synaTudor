@@ -2,3 +2,5 @@ option('DBGIMPORT', type: 'boolean', value: false, description: 'Enable Windows 
 option('DBGWDF', type: 'boolean', value: false, description: 'Enable WDF debugging')
 option('DBGWDF', type: 'boolean', value: false, description: 'Enable WDF debugging')
 option('UNMOUNTFS', type: 'boolean', value: true, description: 'Unmount the file system for the Tudor host process - disable to make GDB work properly')
+option('WINDRV_VER', type: 'string', value: '104', description: 'Version suffix of the Synaptics driver DLLs (104 = Lenovo download, 110 = HP FS7605 driver)')
+option('WINDRV_DIR', type: 'string', value: '', description: 'Copy the driver DLLs from this directory instead of downloading the Lenovo installer')

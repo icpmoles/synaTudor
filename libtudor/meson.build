@@ -34,6 +34,8 @@ libtudor_src = [
     'src/winapi/suspend.c',
     'src/winapi/io.c',
     'src/winapi/system.c',
+    'src/winapi/user32.c',
+    'src/winapi/cfgmgr.c',
 
     'src/winapi/crypt/rsa_aes.c',
     'src/winapi/crypt/evp_digest.c',
@@ -64,25 +66,34 @@ libtudor_src = [
     'src/tudor/reg.c'
 ]
 
+windrv_ver = get_option('WINDRV_VER')
 driver_dll_names = [
-    'synaFpAdapter104.dll',
-    'synaWudfBioUsb104.dll'
+    'synaFpAdapter' + windrv_ver + '.dll',
+    'synaWudfBioUsb' + windrv_ver + '.dll'
 ]
 
 add_global_arguments('-Wno-incompatible-pointer-types', language : 'c')
 
-driver_dlls = custom_target('driver-download', 
-    output: driver_dll_names,
-    input: ['download_driver.sh', 'installer.sha'],
-    command: [find_program('bash'), '@INPUT0@', '@INPUT1@', '@PRIVATE_DIR@', '@OUTDIR@'] + driver_dll_names
-)
+if get_option('WINDRV_DIR') == ''
+    driver_dlls = custom_target('driver-download', 
+        output: driver_dll_names,
+        input: ['download_driver.sh', 'installer.sha'],
+        command: [find_program('bash'), '@INPUT0@', '@INPUT1@', '@PRIVATE_DIR@', '@OUTDIR@'] + driver_dll_names
+    )
+else
+    windrv_dir = get_option('WINDRV_DIR')
+    driver_dlls = custom_target('driver-copy',
+        output: driver_dll_names,
+        command: [find_program('cp'), windrv_dir / driver_dll_names[0], windrv_dir / driver_dll_names[1], '@OUTDIR@']
+    )
+endif
 
 driver_dll_blobs = generator(find_program('ld'),
     output: '@BASENAME@.o',
     arguments: ['-r', '-b', 'binary', '-o', '@OUTPUT@', '@INPUT@']
 ).process([driver_dlls])
 
-libtudor_flags = []
+libtudor_flags = ['-DWINDRV_VER=' + windrv_ver]
 
 if get_option('DBGIMPORT')
     libtudor_flags += ['-DDBGIMPORT']

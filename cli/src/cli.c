@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <ctype.h>
+#include <string.h>
 #include <signal.h>
 #include <tudor/log.h>
 #include "cli.h"
@@ -108,6 +109,19 @@ void cli_main_loop(struct tudor_device *device) {
                 while(!abort_cmd_loop && getchar() != '\n') continue;
                 if(abort_cmd_loop) goto cmdend;
 
+                //Read finger (optional: anything outside 1-10 means "any finger")
+                int vfinger = 0;
+                printf("Enter finger index (1-10, empty/anything else = any finger): ");
+                {
+                    //Read a whole line so that an empty line means "any finger"
+                    char line[32];
+                    if(!fgets(line, sizeof(line), stdin)) goto cmdend;
+                    if(sscanf(line, "%d", &vfinger) != 1) vfinger = 0;
+                    if(!strchr(line, '\n')) while(!abort_cmd_loop && getchar() != '\n') continue;
+                }
+                if(abort_cmd_loop) goto cmdend;
+                enum tudor_finger verify_finger = (vfinger >= 1 && vfinger <= 10) ? (enum tudor_finger) vfinger : TUDOR_FINGER_ANY;
+
                 bool matches;
                 while(true) {
                     //Capture and verify sample
@@ -115,7 +129,7 @@ void cli_main_loop(struct tudor_device *device) {
 
                     bool retry;
                     tudor_async_res_t async_res = NULL;
-                    if(!tudor_verify(device, guid, TUDOR_FINGER_ANY, &retry, &matches, &async_res) || !tudor_wait_async(async_res)) {
+                    if(!tudor_verify(device, guid, verify_finger, &retry, &matches, &async_res) || !tudor_wait_async(async_res)) {
                         if(async_res) tudor_cleanup_async(async_res);
 
                         if(retry) {
@@ -210,7 +224,7 @@ void cli_main_loop(struct tudor_device *device) {
                 }
 
                 //Wipe records
-                int num_wiped = tudor_wipe_records(device, all_guids ? NULL: &guid, finger);
+                int num_wiped = tudor_delete_enrollment(device, all_guids ? NULL: &guid, finger);
                 printf("Succesfully wiped %d enrolled finger(s)\n", num_wiped);
             } goto cmdend;
             case 's': abort_cmd_loop = true; goto cmdend;

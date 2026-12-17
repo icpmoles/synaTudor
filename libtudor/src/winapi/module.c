@@ -87,12 +87,15 @@ __winfnc BOOL FreeLibrary(HANDLE handle) {
 WINAPI(FreeLibrary)
 
 __winfnc HANDLE GetModuleHandleA(const char *name) {
+    //NULL means "the process executable"; use the current module as a stand-in (like GetModuleFileName)
+    if(!name) return cur_module ? cur_module->handle : NULL;
     struct winmodule *module = (struct winmodule*) winmodule_find(name);
     return module ? module->handle : NULL;
 }
 WINAPI(GetModuleHandleA)
 
 __winfnc HANDLE GetModuleHandleW(const char16_t *name) {
+    if(!name) return cur_module ? cur_module->handle : NULL;
     char *cname = winstr_to_str(name);
     struct winmodule *module = (struct winmodule*) winmodule_find(cname);
     free(cname);
@@ -105,6 +108,11 @@ __winfnc BOOL GetModuleHandleExW(DWORD flags, const char16_t *name, HANDLE *out)
     if(flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS) {
         log_warn("GetModuleHandleExW called with unsupported flag GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS! [addr=%p]", name);
         return FALSE;
+    }
+
+    if(!name) {
+        if(cur_module) *out = cur_module->handle;
+        return cur_module != NULL;
     }
 
     char *cname = winstr_to_str(name);

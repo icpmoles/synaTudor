@@ -95,6 +95,12 @@ static void enroll_recv_cb(GObject *src_obj, GAsyncResult *res, gpointer user_da
             g_object_unref(rec);
             free_enroll_params(params);
         } break;
+        case IPC_MSG_RECORD_ERROR: {
+            //The sensor refused the enrollment as a duplicate of an existing one
+            g_info("Tudor host reported a duplicate enrollment for GUID %08x... finger %d", params->guid.PartA, params->finger);
+            fpi_device_enroll_complete(FP_DEVICE(tdev), NULL, fpi_device_error_new_msg(FP_DEVICE_ERROR_DATA_DUPLICATE, "This finger is already enrolled on the sensor"));
+            free_enroll_params(params);
+        } break;
         default: {
             fpi_device_enroll_complete(FP_DEVICE(tdev), NULL, fpi_device_error_new_msg(FP_DEVICE_ERROR_PROTO, "Unexpected message in enroll sequence: 0x%x", msg->type));
             free_enroll_params(params);

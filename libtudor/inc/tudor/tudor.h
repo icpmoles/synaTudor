@@ -94,7 +94,14 @@ struct tudor_device {
 bool tudor_open(struct tudor_device *device, libusb_device_handle *usb_dev, struct tudor_device_state *state);
 bool tudor_close(struct tudor_device *device);
 
+//Removes records from the host-side record list only (a cache when the sensor stores the
+//templates itself) - never deletes anything on the sensor
 int tudor_wipe_records(struct tudor_device *device, RECGUID *guid, enum tudor_finger finger);
+//Deletes enrollments for real: on the sensor (if the native storage adapter is in use) and
+//from the host-side record list. guid == NULL deletes every record in the host-side list one
+//by one; identities unknown to the host (e.g. Windows Hello ones) are never touched.
+//Returns the number of deleted enrollments, or -1 if the sensor refused a deletion.
+int tudor_delete_enrollment(struct tudor_device *device, RECGUID *guid, enum tudor_finger finger);
 bool tudor_add_record(struct tudor_device *device, RECGUID guid, enum tudor_finger finger, const void *data, size_t data_size);
 
 bool tudor_enroll_start(struct tudor_device *device, RECGUID guid, enum tudor_finger finger);
@@ -104,5 +111,9 @@ bool tudor_enroll_discard(struct tudor_device *device);
 
 bool tudor_verify(struct tudor_device *device, RECGUID guid, enum tudor_finger finger, bool *retry, bool *matches, tudor_async_res_t *res);
 bool tudor_identify(struct tudor_device *device, bool *retry, bool *found_match, RECGUID *guid, enum tudor_finger *finger, tudor_async_res_t *res);
+
+//Loads and caches the SMBIOS table (needed by newer drivers) - call before entering a sandbox
+//without file access. Returns true if the real firmware table was loaded.
+bool tudor_load_smbios(void);
 
 #endif

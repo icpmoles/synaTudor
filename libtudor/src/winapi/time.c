@@ -36,3 +36,24 @@ __winfnc void GetSystemTimeAsFileTime(FILETIME *outTime) {
     outTime->dwHighDateTime = (DWORD) ((us >> 32) & 0xffffffffu);
 }
 WINAPI(GetSystemTimeAsFileTime)
+typedef struct {
+    WORD wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds;
+} SYSTEMTIME;
+
+static void fill_systemtime(SYSTEMTIME *st, bool local) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    struct tm tm;
+    if(local) localtime_r(&ts.tv_sec, &tm); else gmtime_r(&ts.tv_sec, &tm);
+    st->wYear = (WORD) (tm.tm_year + 1900);
+    st->wMonth = (WORD) (tm.tm_mon + 1);
+    st->wDayOfWeek = (WORD) tm.tm_wday;
+    st->wDay = (WORD) tm.tm_mday;
+    st->wHour = (WORD) tm.tm_hour;
+    st->wMinute = (WORD) tm.tm_min;
+    st->wSecond = (WORD) tm.tm_sec;
+    st->wMilliseconds = (WORD) (ts.tv_nsec / 1000000);
+}
+
+__winfnc void GetSystemTime(SYSTEMTIME *st) { if(st) fill_systemtime(st, false); }
+WINAPI(GetSystemTime)

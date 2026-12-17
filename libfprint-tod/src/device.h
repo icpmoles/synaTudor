@@ -6,6 +6,9 @@
 
 #define TUDOR_NUM_ENROLL_STAGES 8
 
+//FpIdEntry driver_data flags
+#define TUDOR_DRIVER_SENSOR_STORAGE 0x1 //Templates live on the sensor (WinBio storage adapter of the driver)
+
 typedef struct _IPCMessageBuf IPCMessageBuf;
 
 struct _FpiDeviceTudor {

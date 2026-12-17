@@ -109,6 +109,8 @@ static void *libusb_poll_thread_func(void *arg) {
 }
 
 int main(int argc, char **argv) {
+    //Prompts have no trailing newline: keep stdout unbuffered so they show up when piped (e.g. through tee)
+    setvbuf(stdout, NULL, _IONBF, 0);
     //Parse arguments
     if(argc < 2) {
         log_error("Usage: %s <data store> [flags]", argv[0]);

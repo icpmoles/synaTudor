@@ -89,10 +89,22 @@ static void enroll_cb(tudor_async_res_t *res, bool success, struct handler_state
         //Commit the enrollment
         bool is_dupl;
         if(!tudor_enroll_commit(state->dev, &is_dupl)) {
-            log_error("Couldn't commit enrollment!");
-            abort();
+            if(!is_dupl) {
+                log_error("Couldn't commit enrollment!");
+                abort();
+            }
+
+            //The finger is already enrolled (possibly under another identity) - report it instead of dying
+            log_warn("Duplicate enrollment - the finger is already enrolled on the sensor");
+            if(!tudor_enroll_discard(state->dev)) {
+                log_error("Couldn't discard enrollment!");
+                abort();
+            }
+            enum ipc_msg_type reply = IPC_MSG_RECORD_ERROR;
+            ipc_send_msg(state->ipc_sock, &reply, sizeof(reply));
+            cant_fail_ret(pthread_mutex_unlock(&state->lock));
+            return;
         }
-        if(is_dupl) log_warn("Overwritting duplicate enrollment...");
 
         //Find the resulting record
         cant_fail_ret(pthread_mutex_lock(&state->dev->records_lock));
@@ -320,7 +332,14 @@ static inline bool handle_msg(struct handler_state *state, enum ipc_msg_type typ
             ipc_recv_msg(state->ipc_sock, &msg, type, sizeof(msg), sizeof(msg), NULL);
 
             //Delete the record
-            int num_recs = tudor_wipe_records(state->dev, &msg.guid, msg.finger);
+            //(on the sensor too, when it stores the templates itself)
+            int num_recs = tudor_delete_enrollment(state->dev, &msg.guid, msg.finger);
+            if(num_recs < 0) {
+                log_error("The sensor refused to delete record GUID %08x... finger %d", msg.guid.PartA, msg.finger);
+                enum ipc_msg_type reply = IPC_MSG_RECORD_ERROR;
+                ipc_send_msg(state->ipc_sock, &reply, sizeof(reply));
+                break;
+            }
             log_info("Deleted %d records with GUID %08x... finger %d", num_recs, msg.guid.PartA, msg.finger);
 
             //Send ACK
@@ -331,7 +350,7 @@ static inline bool handle_msg(struct handler_state *state, enum ipc_msg_type typ
             check_in_action(state, type);
             consume_simple_msg(state->ipc_sock, type);
 
-            //Wipe records
+            //Wipe records (host-side list only - the module also uses this to drop its cached records)
             int num_recs = tudor_wipe_records(state->dev, NULL, TUDOR_FINGER_ANY);
             log_info("Cleared %d records", num_recs);
 

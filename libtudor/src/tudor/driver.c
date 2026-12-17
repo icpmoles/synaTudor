@@ -1,26 +1,37 @@
 #include "internal.h"
 
-extern uint8_t _binary_libtudor_synaFpAdapter104_dll_start, _binary_libtudor_synaFpAdapter104_dll_end;
-extern uint8_t _binary_libtudor_synaWudfBioUsb104_dll_start, _binary_libtudor_synaWudfBioUsb104_dll_end;
+#ifndef WINDRV_VER
+#define WINDRV_VER 104
+#endif
+#define WD_STR_(x) #x
+#define WD_STR(x) WD_STR_(x)
+#define WD_SYM_(name, ver, part) _binary_libtudor_##name##ver##_dll_##part
+#define WD_SYM_X(name, ver, part) WD_SYM_(name, ver, part)
+#define WD_SYM(name, part) WD_SYM_X(name, WINDRV_VER, part)
+#define ADAPTER_DLL_NAME "synaFpAdapter" WD_STR(WINDRV_VER) ".dll"
+#define DRIVER_DLL_NAME "synaWudfBioUsb" WD_STR(WINDRV_VER) ".dll"
+
+extern uint8_t WD_SYM(synaFpAdapter, start), WD_SYM(synaFpAdapter, end);
+extern uint8_t WD_SYM(synaWudfBioUsb, start), WD_SYM(synaWudfBioUsb, end);
 
 #define NUM_WINDRV_DLLS 2
 struct windrv_dll tudor_windrv_dlls[] = {
     {
         .module = {
-            .name = "synaFpAdapter104.dll",
-            .cmdline = "synaFpAdapter104.dll",
+            .name = ADAPTER_DLL_NAME,
+            .cmdline = ADAPTER_DLL_NAME,
             .environ = (const char*[]) { NULL }
         },
-        .pe_image = &_binary_libtudor_synaFpAdapter104_dll_start, .pe_image_end = &_binary_libtudor_synaFpAdapter104_dll_end,
+        .pe_image = &WD_SYM(synaFpAdapter, start), .pe_image_end = &WD_SYM(synaFpAdapter, end),
         .is_adapter = true, .is_driver = false
     },
     {
         .module = {
-            .name = "synaWudfBioUsb104.dll",
-            .cmdline = "synaWudfBioUsb104.dll",
+            .name = DRIVER_DLL_NAME,
+            .cmdline = DRIVER_DLL_NAME,
             .environ = (const char*[]) { NULL }
         },
-        .pe_image = &_binary_libtudor_synaWudfBioUsb104_dll_start, .pe_image_end = &_binary_libtudor_synaWudfBioUsb104_dll_end,
+        .pe_image = &WD_SYM(synaWudfBioUsb, start), .pe_image_end = &WD_SYM(synaWudfBioUsb, end),
         .is_adapter = false, .is_driver = true
     }
 };
@@ -134,6 +145,21 @@ bool tudor_init() {
         log_error("Error querying engine interface: 0x%x!", hres);
         return false;
     }
+
+#if WINDRV_VER >= 110
+    //Newer drivers store the identity of each enrollment on the sensor through their own storage adapter
+    for(int i = 0; i < tudor_adapter_dll->image.num_exports; i++) {
+        if(strcmp(tudor_adapter_dll->image.exports[i].name, "WbioQueryStorageInterface") != 0) continue;
+        WINBIO_STORAGE_INTERFACE *native;
+        if((hres = ((api_WbioQueryStorageInterface) tudor_adapter_dll->image.exports[i].addr)(&native)) != 0) {
+            log_error("Error querying storage interface: 0x%x!", hres);
+            return false;
+        }
+        log_info("Using the adapter's own storage adapter");
+        tudor_storage_use_native(native);
+        break;
+    }
+#endif
 
     return true;
 }

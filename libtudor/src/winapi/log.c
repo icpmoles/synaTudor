@@ -65,6 +65,8 @@ void winlog_printf(const char *format, bool ptr_mode, win_va_list va) {
     }
 }
 
+extern bool tudor_log_traces;
+#define winlog_generic_traces tudor_log_traces
 static pthread_rwlock_t trace_msgs_lock = PTHREAD_RWLOCK_INITIALIZER;
 static struct trace_msg {
     struct trace_msg *next;
@@ -105,7 +107,34 @@ void winlog_trace(GUID guid, int num, win_va_list vas) {
     cant_fail_ret(pthread_rwlock_unlock(&trace_msgs_lock));
 
     //Log the message
-    if(!msg) return;
+    if(!msg) {
+        //Unknown message (e.g. the 110 driver): print GUID/number and the raw (ptr, len) argument pairs
+        if(!winlog_generic_traces) return;
+        cant_fail_ret(pthread_mutex_lock(&LOG_LOCK));
+        printf("[TRACE][%u][%08x][%02x]", win_get_thread_id(), guid.PartA, num);
+        for(int i = 0; i < 16; i++) {
+            const uint8_t *data = win_va_arg(vas, const uint8_t*);
+            if(!data) break;
+            size_t len = win_va_arg(vas, size_t);
+            size_t slen = len;
+            while(slen > 0 && (data[slen-1] == 0 || data[slen-1] == '\n' || data[slen-1] == '\r')) slen--;
+            bool is_str = len >= 2 && len < 4096 && slen > 0 && (len > 8 || data[len-1] == 0);
+            for(size_t j = 0; is_str && j < slen; j++) if((data[j] < 0x20 && data[j] != '\t') || data[j] > 0x7e) is_str = false;
+            if(is_str) printf(" \"%.*s\"", (int) slen, (const char*) data);
+            else if(len == 4) printf(" 0x%x", *(const uint32_t*) data);
+            else if(len == 8) printf(" 0x%llx", (unsigned long long) *(const uint64_t*) data);
+            else if(len == 2) printf(" 0x%x", *(const uint16_t*) data);
+            else if(len == 1) printf(" 0x%x", data[0]);
+            else {
+                printf(" [");
+                for(size_t j = 0; j < len && j < 32; j++) printf("%02x", data[j]);
+                printf(len > 32 ? "...(%zu)]" : "]", len);
+            }
+        }
+        printf("\n");
+        cant_fail_ret(pthread_mutex_unlock(&LOG_LOCK));
+        return;
+    }
 
     cant_fail_ret(pthread_mutex_lock(&LOG_LOCK));
     printf("[TRACE][%u][%x...][%02x] ", win_get_thread_id(), guid.PartA, num);
@@ -127,6 +156,7 @@ __winfnc ULONG DbgPrintEx(ULONG comp_id, ULONG level, const char *format, ...) {
 WINAPI(DbgPrintEx)
 
 #define WMI_ENABLE_EVENTS 4
+#define WINLOG_TRACE_LOGGER 0x7a7a7a7a00000001ULL
 #define WMI_DISABLE_EVENTS 5
 
 typedef struct {
@@ -177,9 +207,35 @@ __winfnc DWORD RegisterTraceGuidsA(Wmidprequest *request_fnc, void *request_ctx,
 
     *handle = winhandle_create(prov, (winhandle_destr_fnc*) trace_prov_destr);
 
+    //Enable the provider right away, as an ETW session would, so WPP-instrumented drivers emit traces
+    if(winlog_generic_traces && request_fnc) {
+        struct {
+            ULONG BufferSize, ProviderId;
+            uint64_t HistoricalContext; //logger handle
+            int64_t TimeStamp;
+            GUID Guid;
+            ULONG ClientContext, Flags;
+        } wnode = {0};
+        wnode.BufferSize = sizeof(wnode);
+        wnode.HistoricalContext = WINLOG_TRACE_LOGGER;
+        wnode.Guid = *control_guid;
+        ULONG size = sizeof(wnode);
+        ULONG res = ((__winfnc ULONG (*)(DWORD, void*, ULONG*, void*)) request_fnc)(WMI_ENABLE_EVENTS, request_ctx, &size, &wnode);
+        log_debug("Enabled trace provider %08x... -> %u", control_guid->PartA, res);
+    }
+
     return ERROR_SUCCESS;
 }
 WINAPI(RegisterTraceGuidsA)
+
+__winfnc uint64_t GetTraceLoggerHandle(void *buffer) { return WINLOG_TRACE_LOGGER; }
+WINAPI(GetTraceLoggerHandle)
+
+__winfnc ULONG GetTraceEnableFlags(uint64_t logger) { return 0xffffffff; }
+WINAPI(GetTraceEnableFlags)
+
+__winfnc BYTE GetTraceEnableLevel(uint64_t logger) { return 0xff; }
+WINAPI(GetTraceEnableLevel)
 
 __winfnc DWORD RegisterTraceGuidsW(Wmidprequest *request_fnc, void *request_ctx, GUID *control_guid, ULONG num_guids, TRACE_GUID_REGISTRATION *trace_guids, const char16_t *mof_image, const char16_t *mof_resource, HANDLE *handle) {
     return RegisterTraceGuidsA(request_fnc, request_ctx, control_guid, num_guids, trace_guids, NULL, NULL, handle);
